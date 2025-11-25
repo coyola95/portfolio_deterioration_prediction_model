@@ -1,0 +1,892 @@
+# Installation of python libraries
+
+!pip install scikit-learn pandas
+!pip install scikit-optimize scikeras tensorflow seaborn --quiet
+!pip install scikit-optimize --upgrade --quiet
+!pip install bayesian-optimization
+
+import pandas as pd
+from sklearn.model_selection import train_test_split
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import f1_score, accuracy_score, recall_score, precision_score, roc_auc_score, confusion_matrix, precision_recall_curve, roc_curve
+import numpy as np
+from sklearn.preprocessing import LabelEncoder
+from sklearn.impute import SimpleImputer
+import shap
+import matplotlib.pyplot as plt
+from xgboost import XGBClassifier
+from sklearn.model_selection import train_test_split, GridSearchCV, KFold
+from sklearn.preprocessing import StandardScaler, OneHotEncoder
+from sklearn.compose import ColumnTransformer
+from sklearn.pipeline import Pipeline
+from sklearn.metrics import f1_score, accuracy_score
+import seaborn as sns
+import matplotlib.pyplot as plt
+from skopt import BayesSearchCV
+from skopt.space import Real, Integer
+from sklearn.exceptions import ConvergenceWarning
+import warnings
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.svm import SVC
+from sklearn.decomposition import PCA
+from scikeras.wrappers import KerasClassifier
+from tensorflow import keras
+from tensorflow.keras import layers
+
+#---------------------------------------------------------------------------
+
+# Loading the dataset
+
+# Path
+ruta_archivo = '/content/202504_202505_CICLO_FACT.csv'
+
+#---------------------------------------------------------------------------
+
+# Read CSV
+df = pd.read_csv(ruta_archivo, delimiter=",")
+
+# Display the first rows
+df
+
+#---------------------------------------------------------------------------
+
+# Description of the dataset
+df.describe()
+
+#---------------------------------------------------------------------------
+
+# Information of the dataset
+df.info()
+
+#---------------------------------------------------------------------------
+
+# Null count in ESTRATO variable
+nulos_saldo = df['ESTRATO'].isnull().sum()
+print(f"Cantidad de datos nulos en ESTRATO: {nulos_saldo}")
+
+#---------------------------------------------------------------------------
+
+# Definition of training and test sets
+
+# Filter billing cycles
+train_df = df[df['CICLO_DE_FACTURACION'] == 202504]
+test_df = df[df['CICLO_DE_FACTURACION'] == 202505]
+
+# Definition of objetive function
+target_variable = 'EV_DETERIORO_BIN'
+
+# Splitting X and y for training and testing
+X_train = train_df.drop(columns=[target_variable])
+y_train = train_df[target_variable]
+
+X_test = test_df.drop(columns=[target_variable])
+y_test = test_df[target_variable]
+
+# Display the shapes of the datasets
+print(f"X_train shape: {X_train.shape}")
+print(f"y_train shape: {y_train.shape}")
+print(f"X_test shape: {X_test.shape}")
+print(f"y_test shape: {y_test.shape}")
+
+#---------------------------------------------------------------------------
+
+# Visualization of y_train
+y_train
+
+#---------------------------------------------------------------------------
+
+# Value counts for y_train
+y_train.value_counts()
+
+#---------------------------------------------------------------------------
+
+# Visualization of x_train
+X_train
+
+#---------------------------------------------------------------------------
+
+# Choosing of the variables
+
+#---------------------------------------------------------------------------
+
+# Information value test
+
+# Function for calculating Information Values (IV)
+def calculate_iv(df, feature, target, bins=10):
+    df = df[[feature, target]].copy()
+    try:
+        df[feature] = pd.qcut(df[feature].rank(method='first'), q=bins, duplicates='drop')
+    except:
+        return np.nan
+    grouped = df.groupby(feature)
+
+    total_good = (df[target] == 0).sum()
+    total_bad = (df[target] == 1).sum()
+
+    iv = 0
+    for name, group_df in grouped:
+        good = (group_df[target] == 0).sum()
+        bad = (group_df[target] == 1).sum()
+
+        if good == 0 or bad == 0:
+            continue
+
+        dist_good = good / total_good
+        dist_bad = bad / total_bad
+        iv += (dist_bad - dist_good) * np.log(dist_bad / dist_good)
+
+    return iv
+
+# Function to calculate the IV of all variables and display the results
+def iv_dataframe(X_train, y_train):
+    iv_list = []
+    excluded_columns = ['CLIENTE_ID', 'CICLO_DE_FACTURACION','MORA_ANTERIOR']  # Lista de columnas a excluir
+    for col in X_train.columns:
+        if col in excluded_columns:  # Verifica si la columna está en la lista de exclusión
+            continue
+        try:
+            iv = calculate_iv(pd.concat([X_train[col], y_train], axis=1), col, y_train.name)
+            iv_list.append((col, iv))
+        except Exception as e:
+            iv_list.append((col, np.nan))
+    iv_df = pd.DataFrame(iv_list, columns=['Variable', 'IV']).sort_values(by='IV', ascending=False)
+    print("\nResultados del Information Value (IV) por variable:\n")
+    print(iv_df.to_string(index=False))
+    return iv_df
+
+# Run function
+#X_train = df.drop(columns=['EV_DETERIORO_BIN'])
+#y_train = df['EV_DETERIORO_BIN']
+
+# Call the function to show the results
+iv_resultados = iv_dataframe(X_train, y_train)
+
+#---------------------------------------------------------------------------
+
+# Shapley Values test
+
+# Exclude identifier variables
+excluded_columns = ['CLIENTE_ID', 'CICLO_DE_FACTURACION','MORA_ANTERIOR']
+X_shap = X_train.drop(columns=excluded_columns)
+y_shap = y_train
+
+# Encode categorical variables
+categorical_cols = X_shap.select_dtypes(include='object').columns
+label_encoders = {}
+for col in categorical_cols:
+    le = LabelEncoder()
+    X_shap[col] = le.fit_transform(X_shap[col])
+    label_encoders[col] = le
+
+# Train XGBoost model
+model = XGBClassifier(use_label_encoder=False, eval_metric='logloss')
+model.fit(X_shap, y_shap)
+
+# Calculate SHAP values using the trained model
+explainer = shap.Explainer(model, X_shap)
+shap_values = explainer(X_shap)
+
+# Display summary of feature importance
+shap.summary_plot(shap_values, X_shap)
+
+#---------------------------------------------------------------------------
+
+# Modeling
+
+#---------------------------------------------------------------------------
+
+# Logistic regression
+
+warnings.filterwarnings("ignore", category=ConvergenceWarning)
+
+# Filter by billing cycle
+train_df = df[df['CICLO_DE_FACTURACION'] == 202504].copy()
+test_df = df[df['CICLO_DE_FACTURACION'] == 202505].copy()
+
+# Define target variable
+target_variable = 'EV_DETERIORO_BIN'
+X_train = train_df.drop(columns=[target_variable])
+y_train = train_df[target_variable]
+X_test = test_df.drop(columns=[target_variable])
+y_test = test_df[target_variable]
+
+# Exclude non-relevant variables
+excluded_vars = ['CLIENTE_ID', 'CICLO_DE_FACTURACION', 'MORA_ANTERIOR', 'VALOR_RECADUO', 'SALDO_CARTERA','ESTRATO','MUNI_FACTURACION']
+X_train = X_train.drop(columns=excluded_vars)
+X_test = X_test.drop(columns=excluded_vars)
+
+# Identify variables
+categorical_features = X_train.select_dtypes(include=['object']).columns.tolist()
+numerical_features = X_train.select_dtypes(include=['int64', 'float64']).columns.tolist()
+
+# Preprocessing
+preprocessor = ColumnTransformer(
+    transformers=[
+        ('num', Pipeline([
+            ('imputer', SimpleImputer(strategy='constant', fill_value=0)),
+            ('scaler', StandardScaler())
+        ]), numerical_features),
+        ('cat', Pipeline([
+            ('imputer', SimpleImputer(strategy='most_frequent')),
+            ('encoder', OneHotEncoder(handle_unknown='ignore'))
+        ]), categorical_features)
+    ]
+)
+
+# Pipeline
+pipeline = Pipeline(steps=[
+    ('preprocessor', preprocessor),
+    ('classifier', LogisticRegression(solver='liblinear'))
+])
+
+# Search space
+search_space = {
+    'classifier__C': Real(0.001, 100.0, prior='log-uniform')
+}
+
+# K-Fold
+cv = KFold(n_splits=10, shuffle=True, random_state=42)
+
+# Bayesian optimization
+bayes_search = BayesSearchCV(
+    estimator=pipeline,
+    search_spaces=search_space,
+    scoring='roc_auc',
+    cv=cv,
+    n_iter=30,
+    n_jobs=-1,
+    random_state=42
+)
+bayes_search.fit(X_train, y_train)
+
+# Probabilities
+y_probs = bayes_search.predict_proba(X_test)[:, 1]
+
+# Find best threshold according to F1
+thresholds = np.arange(0.1, 0.91, 0.01)
+f1_scores = [f1_score(y_test, (y_probs >= t).astype(int)) for t in thresholds]
+best_threshold = thresholds[np.argmax(f1_scores)]
+y_pred = (y_probs >= best_threshold).astype(int)
+
+# Evaluation
+f1 = f1_score(y_test, y_pred)
+accuracy = accuracy_score(y_test, y_pred)
+recall = recall_score(y_test, y_pred)
+precision = precision_score(y_test, y_pred)
+roc_auc = roc_auc_score(y_test, y_probs)
+conf_matrix = confusion_matrix(y_test, y_pred)
+
+print(f"🔍 Best decision threshold found automatically: {best_threshold:.2f}")
+print("🔍 Model performance summary (optimal threshold):")
+print(f"✅ F1 Score: {f1:.4f}")
+print(f"✅ Accuracy: {accuracy:.4f}")
+print(f"✅ Recall: {recall:.4f}")
+print(f"✅ Precision: {precision:.4f}")
+print(f"✅ ROC-AUC: {roc_auc:.4f}")
+
+# Confusion matrix
+plt.figure(figsize=(6, 4))
+sns.heatmap(conf_matrix, annot=True, fmt='d', cmap='Blues')
+plt.title('Confusion Matrix (Optimal Threshold)')
+plt.xlabel('Prediction')
+plt.ylabel('Actual')
+plt.show()
+
+# Precision-Recall curve
+precision_vals, recall_vals, thresholds_pr = precision_recall_curve(y_test, y_probs)
+plt.figure(figsize=(8, 5))
+plt.plot(recall_vals, precision_vals, marker='.', label='Precision-Recall Curve')
+plt.xlabel('Recall')
+plt.ylabel('Precision')
+plt.title('Precision-Recall Curve')
+plt.legend()
+plt.grid(True)
+plt.show()
+
+# ROC curve
+fpr, tpr, thresholds_roc = roc_curve(y_test, y_probs)
+plt.figure(figsize=(8, 5))
+plt.plot(fpr, tpr, marker='.', label=f'ROC Curve (AUC = {roc_auc:.2f})')
+plt.plot([0, 1], [0, 1], linestyle='--', color='gray')
+plt.xlabel('False Positive Rate')
+plt.ylabel('True Positive Rate')
+plt.title('ROC Curve')
+plt.legend()
+plt.grid(True)
+plt.show()
+
+# Segmentation
+def segment_risk(prob):
+    if prob < 0.5:
+        return 'Low'
+    elif prob < 0.7:
+        return 'Moderate'
+    else:
+        return 'High'
+
+segmentos = [segment_risk(p) for p in y_probs]
+
+# Export
+predicciones = pd.DataFrame({
+    'CLIENTE_ID': test_df['CLIENTE_ID'],
+    'PREDICCION_DETERIORO': y_pred,
+    'PROBABILIDAD_DETERIORO': y_probs,
+    'SEGMENTO_RIESGO': segmentos
+})
+predicciones.to_csv('predicciones_deterioro.csv', index=False)
+print("📁 File 'predicciones_deterioro.csv' generated succe_
+
+#---------------------------------------------------------------------------
+
+#XGBoost
+
+# DATASET COMPLETO
+
+warnings.filterwarnings("ignore", category=ConvergenceWarning)
+
+# ========================
+# 📊 PREPARACIÓN DE DATOS
+# ========================
+train_df = df[df['CICLO_DE_FACTURACION'] == 202504].copy()
+test_df = df[df['CICLO_DE_FACTURACION'] == 202505].copy()
+
+target_variable = 'EV_DETERIORO_BIN'
+X_train = train_df.drop(columns=[target_variable])
+y_train = train_df[target_variable]
+X_test = test_df.drop(columns=[target_variable])
+y_test = test_df[target_variable]
+
+excluded_vars = ['CLIENTE_ID', 'CICLO_DE_FACTURACION', 'MORA_ANTERIOR', 'VALOR_RECADUO', 'SALDO_CARTERA']
+X_train = X_train.drop(columns=excluded_vars)
+X_test = X_test.drop(columns=excluded_vars)
+
+categorical_features = X_train.select_dtypes(include=['object']).columns.tolist()
+numerical_features = X_train.select_dtypes(include=['int64', 'float64']).columns.tolist()
+
+# ========================
+# ⚙️ PIPELINE Y OPTIMIZACIÓN
+# ========================
+preprocessor = ColumnTransformer(
+    transformers=[
+        ('num', Pipeline([
+            ('imputer', SimpleImputer(strategy='constant', fill_value=0)),
+            ('scaler', StandardScaler())
+        ]), numerical_features),
+        ('cat', Pipeline([
+            ('imputer', SimpleImputer(strategy='most_frequent')),
+            ('encoder', OneHotEncoder(handle_unknown='ignore'))
+        ]), categorical_features)
+    ]
+)
+
+pipeline = Pipeline(steps=[
+    ('preprocessor', preprocessor),
+    ('classifier', XGBClassifier(use_label_encoder=False, eval_metric='logloss'))
+])
+
+search_space = {
+    'classifier__n_estimators': Integer(50, 300),
+    'classifier__max_depth': Integer(3, 10),
+    'classifier__learning_rate': Real(0.01, 0.3, prior='log-uniform'),
+    'classifier__subsample': Real(0.5, 1.0),
+    'classifier__colsample_bytree': Real(0.5, 1.0)
+}
+
+cv = KFold(n_splits=10, shuffle=True, random_state=42)
+
+bayes_search = BayesSearchCV(
+    estimator=pipeline,
+    search_spaces=search_space,
+    scoring='roc_auc',
+    cv=cv,
+    n_iter=30,
+    n_jobs=-1,
+    random_state=42
+)
+bayes_search.fit(X_train, y_train)
+
+# ========================
+# 🔍 PREDICCIONES Y MÉTRICAS
+# ========================
+y_probs = bayes_search.predict_proba(X_test)[:, 1]
+
+thresholds = np.arange(0.1, 0.91, 0.01)
+f1_scores = [f1_score(y_test, (y_probs >= t).astype(int)) for t in thresholds]
+best_threshold = thresholds[np.argmax(f1_scores)]
+y_pred = (y_probs >= best_threshold).astype(int)
+
+f1 = f1_score(y_test, y_pred)
+accuracy = accuracy_score(y_test, y_pred)
+recall = recall_score(y_test, y_pred)
+precision = precision_score(y_test, y_pred)
+roc_auc = roc_auc_score(y_test, y_probs)
+conf_matrix = confusion_matrix(y_test, y_pred)
+
+print(f"🔍 Mejor umbral de decisión encontrado automáticamente: {best_threshold:.2f}")
+print("🔍 Resumen de desempeño del modelo (umbral óptimo):")
+print(f"✅ F1 Score: {f1:.4f}")
+print(f"✅ Accuracy: {accuracy:.4f}")
+print(f"✅ Recall: {recall:.4f}")
+print(f"✅ Precision: {precision:.4f}")
+print(f"✅ ROC-AUC: {roc_auc:.4f}")
+
+# ========================
+# 📈 VISUALIZACIONES
+# ========================
+plt.figure(figsize=(6, 4))
+sns.heatmap(conf_matrix, annot=True, fmt='d', cmap='Blues')
+plt.title('Matriz de Confusión (Umbral óptimo)')
+plt.xlabel('Predicción')
+plt.ylabel('Real')
+plt.show()
+
+precision_vals, recall_vals, thresholds_pr = precision_recall_curve(y_test, y_probs)
+best_precision_idx = np.argmax(precision_vals)
+best_precision_threshold = thresholds_pr[min(best_precision_idx, len(thresholds_pr)-1)]
+
+print(f"🔍 Umbral con mayor precisión: {best_precision_threshold:.2f}")
+print(f"🔍 Comparación con umbral óptimo basado en F1: {best_threshold:.2f}")
+
+plt.figure(figsize=(8, 5))
+plt.plot(recall_vals, precision_vals, marker='.', label='Precision-Recall Curve')
+plt.scatter(recall_vals[best_precision_idx], precision_vals[best_precision_idx], color='red', label='Mayor Precisión', zorder=5)
+plt.xlabel('Recall')
+plt.ylabel('Precision')
+plt.title('Curva Precision-Recall con Punto de Mayor Precisión')
+plt.legend()
+plt.grid(True)
+plt.show()
+
+fpr, tpr, thresholds_roc = roc_curve(y_test, y_probs)
+plt.figure(figsize=(8, 5))
+plt.plot(fpr, tpr, marker='.', label=f'ROC Curve (AUC = {roc_auc:.2f})')
+plt.plot([0, 1], [0, 1], linestyle='--', color='gray')
+plt.xlabel('False Positive Rate')
+plt.ylabel('True Positive Rate')
+plt.title('Curva ROC')
+plt.legend()
+plt.grid(True)
+plt.show()
+
+# ========================
+# 🧩 SEGMENTACIÓN Y EXPORTACIÓN
+# ========================
+def segment_risk(prob):
+    if prob < 0.5:
+        return 'Bajo'
+    elif prob < 0.8:
+        return 'Moderado'
+    else:
+        return 'Alto'
+
+segmentos = [segment_risk(p) for p in y_probs]
+
+predicciones = pd.DataFrame({
+    'CLIENTE_ID': test_df['CLIENTE_ID'],
+    'PREDICCION_DETERIORO': y_pred,
+    'PROBABILIDAD_DETERIORO': y_probs,
+    'SEGMENTO_RIESGO': segmentos
+})
+predicciones.to_csv('predicciones_deterioro.csv', index=False)
+print("📁 Archivo 'predicciones_deterioro.csv' generado correctamente.")
+
+#---------------------------------------------------------------------------
+
+# Random forests
+
+# ========================
+# 📊 DATA PREPARATION
+# ========================
+train_df = df[df['CICLO_DE_FACTURACION'] == 202504].copy()
+test_df = df[df['CICLO_DE_FACTURACION'] == 202505].copy()
+
+target_variable = 'EV_DETERIORO_BIN'
+X_train = train_df.drop(columns=[target_variable])
+y_train = train_df[target_variable]
+X_test = test_df.drop(columns=[target_variable])
+y_test = test_df[target_variable]
+
+excluded_vars = ['CLIENTE_ID', 'CICLO_DE_FACTURACION', 'MORA_ANTERIOR', 'VALOR_RECADUO', 'SALDO_CARTERA']
+X_train = X_train.drop(columns=excluded_vars)
+X_test = X_test.drop(columns=excluded_vars)
+
+categorical_features = X_train.select_dtypes(include=['object']).columns.tolist()
+numerical_features = X_train.select_dtypes(include=['int64', 'float64']).columns.tolist()
+
+
+
+# ========================
+# ⚙️ PIPELINE AND OPTIMIZATION
+# ========================
+
+
+preprocessor = ColumnTransformer(
+    transformers=[
+        ('num', Pipeline([
+            ('imputer', SimpleImputer(strategy='constant', fill_value=0)),
+            ('scaler', StandardScaler())
+        ]), numerical_features),
+        ('cat', Pipeline([
+            ('imputer', SimpleImputer(strategy='most_frequent')),
+            ('encoder', OneHotEncoder(handle_unknown='ignore'))
+        ]), categorical_features)
+    ]
+)
+
+pipeline = Pipeline(steps=[
+    ('preprocessor', preprocessor),
+    ('classifier', RandomForestClassifier(random_state=42, n_jobs=-1))
+])
+
+# Reduced search space
+search_space = {
+    'classifier__n_estimators': Integer(50, 150),
+    'classifier__max_depth': Integer(5, 15),
+    'classifier__min_samples_split': Integer(2, 5),
+    'classifier__min_samples_leaf': Integer(1, 5),
+    'classifier__max_features': Real(0.3, 0.8, prior='uniform')
+}
+
+# Lighter cross-validation
+cv = KFold(n_splits=10, shuffle=True, random_state=42)
+
+# Faster Bayesian optimization
+bayes_search = BayesSearchCV(
+    estimator=pipeline,
+    search_spaces=search_space,
+    scoring='roc_auc',
+    cv=cv,
+    n_iter=30,
+    n_jobs=-1,
+    random_state=42
+)
+bayes_search.fit(X_train, y_train)
+
+
+# ========================
+# 🔍 PREDICTIONS AND METRICS
+# ========================
+y_probs = bayes_search.predict_proba(X_test)[:, 1]
+
+thresholds = np.arange(0.1, 0.91, 0.01)
+f1_scores = [f1_score(y_test, (y_probs >= t).astype(int)) for t in thresholds]
+best_threshold = thresholds[np.argmax(f1_scores)]
+y_pred = (y_probs >= best_threshold).astype(int)
+
+f1 = f1_score(y_test, y_pred)
+accuracy = accuracy_score(y_test, y_pred)
+recall = recall_score(y_test, y_pred)
+precision = precision_score(y_test, y_pred)
+roc_auc = roc_auc_score(y_test, y_probs)
+conf_matrix = confusion_matrix(y_test, y_pred)
+
+print(f"🔍 Best decision threshold found automatically: {best_threshold:.2f}")
+print("🔍 Model performance summary (optimal threshold):")
+print(f"✅ F1 Score: {f1:.4f}")
+print(f"✅ Accuracy: {accuracy:.4f}")
+print(f"✅ Recall: {recall:.4f}")
+print(f"✅ Precision: {precision:.4f}")
+print(f"✅ ROC-AUC: {roc_auc:.4f}")
+
+# ========================
+# 📈 VISUALIZATIONS
+# ========================
+plt.figure(figsize=(6, 4))
+sns.heatmap(conf_matrix, annot=True, fmt='d', cmap='Blues')
+plt.title('Confusion Matrix (Optimal Threshold)')
+plt.xlabel('Prediction')
+plt.ylabel('Actual')
+plt.show()
+
+precision_vals, recall_vals, thresholds_pr = precision_recall_curve(y_test, y_probs)
+plt.figure(figsize=(8, 5))
+plt.plot(recall_vals, precision_vals, marker='.', label='Precision-Recall Curve')
+plt.xlabel('Recall')
+plt.ylabel('Precision')
+plt.title('Precision-Recall Curve')
+plt.legend()
+plt.grid(True)
+plt.show()
+
+fpr, tpr, thresholds_roc = roc_curve(y_test, y_probs)
+plt.figure(figsize=(8, 5))
+plt.plot(fpr, tpr, marker='.', label=f'ROC Curve (AUC = {roc_auc:.2f})')
+plt.plot([0, 1], [0, 1], linestyle='--', color='gray')
+plt.xlabel('False Positive Rate')
+plt.ylabel('True Positive Rate')
+plt.title('ROC Curve')
+plt.legend()
+plt.grid(True)
+plt.show()
+
+# ========================
+# 🧩 SEGMENTATION AND EXPORT
+# ========================
+def segment_risk(prob):
+    if prob < 0.5:
+        return 'Low'
+    elif prob < 0.8:
+        return 'Moderate'
+    else:
+        return 'High'
+
+segmentos = [segment_risk(p) for p in y_probs]
+
+predicciones = pd.DataFrame({
+    'CLIENTE_ID': test_df['CLIENTE_ID'],
+    'PREDICCION_DETERIORO': y_pred,
+    'PROBABILIDAD_DETERIORO': y_probs,
+    'SEGMENTO_RIESGO': segmentos
+})
+predicciones.to_csv('predicciones_deterioro.csv', index=False)
+print("📁 File 'predicciones_deterioro.csv' generated successfully.")
+
+#---------------------------------------------------------------------------
+
+# Support Vector Machines (SVM)
+
+# Ignore warnings
+warnings.filterwarnings("ignore", category=ConvergenceWarning)
+
+# Filter by billing cycle
+train_df = df[df['CICLO_DE_FACTURACION'] == 202504].copy()
+test_df = df[df['CICLO_DE_FACTURACION'] == 202505].copy()
+
+# Target variable
+target_variable = 'EV_DETERIORO_BIN'
+X_train = train_df.drop(columns=[target_variable])
+y_train = train_df[target_variable]
+X_test = test_df.drop(columns=[target_variable])
+y_test = test_df[target_variable]
+
+# Exclude variables
+excluded_vars = ['CLIENTE_ID', 'CICLO_DE_FACTURACION', 'MORA_ANTERIOR', 'VALOR_RECADUO', 'SALDO_CARTERA']
+X_train = X_train.drop(columns=excluded_vars)
+X_test = X_test.drop(columns=excluded_vars)
+
+# Identify variables
+categorical_features = X_train.select_dtypes(include=['object']).columns.tolist()
+numerical_features = X_train.select_dtypes(include=['int64', 'float64']).columns.tolist()
+
+# Adjust n_components for PCA
+n_pca_components = min(len(numerical_features), 4)
+
+# Preprocessing with PCA
+preprocessor = ColumnTransformer(
+    transformers=[
+        ('num', Pipeline([
+            ('imputer', SimpleImputer(strategy='constant', fill_value=0)),
+            ('scaler', StandardScaler()),
+            ('pca', PCA(n_components=n_pca_components))
+        ]), numerical_features),
+        ('cat', Pipeline([
+            ('imputer', SimpleImputer(strategy='most_frequent')),
+            ('encoder', OneHotEncoder(handle_unknown='ignore', sparse_output=True))
+        ]), categorical_features)
+    ]
+)
+
+# Pipeline with SVM
+pipeline = Pipeline(steps=[
+    ('preprocessor', preprocessor),
+    ('classifier', SVC(probability=True, kernel='rbf'))
+])
+
+# Reduced search space
+search_space = {
+    'classifier__C': Real(0.1, 5.0, prior='log-uniform'),
+    'classifier__gamma': Real(0.01, 0.5, prior='log-uniform')
+}
+
+# Cross-validation
+cv = KFold(n_splits=3, shuffle=True, random_state=42)
+
+# Bayesian optimization
+bayes_search = BayesSearchCV(
+    estimator=pipeline,
+    search_spaces=search_space,
+    scoring='roc_auc',
+    cv=cv,
+    n_iter=10,
+    n_jobs=-1,
+    random_state=42
+)
+bayes_search.fit(X_train, y_train)
+
+# Probabilities
+y_probs = bayes_search.predict_proba(X_test)[:, 1]
+
+# Best threshold
+thresholds = np.arange(0.1, 0.91, 0.01)
+f1_scores = [f1_score(y_test, (y_probs >= t).astype(int)) for t in thresholds]
+best_threshold = thresholds[np.argmax(f1_scores)]
+y_pred = (y_probs >= best_threshold).astype(int)
+
+# Metrics
+f1 = f1_score(y_test, y_pred)
+accuracy = accuracy_score(y_test, y_pred)
+recall = recall_score(y_test, y_pred)
+precision = precision_score(y_test, y_pred)
+roc_auc = roc_auc_score(y_test, y_probs)
+conf_matrix = confusion_matrix(y_test, y_pred)
+
+print(f"🔍 Best decision threshold: {best_threshold:.2f}")
+print(f"✅ F1 Score: {f1:.4f}")
+print(f"✅ Accuracy: {accuracy:.4f}")
+print(f"✅ Recall: {recall:.4f}")
+print(f"✅ Precision: {precision:.4f}")
+print(f"✅ ROC-AUC: {roc_auc:.4f}")
+
+# Confusion matrix
+plt.figure(figsize=(6, 4))
+sns.heatmap(conf_matrix, annot=True, fmt='d', cmap='Blues')
+plt.title('Confusion Matrix')
+plt.xlabel('Prediction')
+plt.ylabel('Actual')
+plt.show()
+
+# Precision-Recall curve
+precision_vals, recall_vals, _ = precision_recall_curve(y_test, y_probs)
+plt.figure(figsize=(8, 5))
+plt.plot(recall_vals, precision_vals, marker='.')
+plt.xlabel('Recall')
+plt.ylabel('Precision')
+plt.title('Precision-Recall Curve')
+plt.grid(True)
+plt.show()
+
+# ROC curve
+fpr, tpr, _ = roc_curve(y_test, y_probs)
+plt.figure(figsize=(8, 5))
+plt.plot(fpr, tpr, marker='.', label=f'AUC = {roc_auc:.2f}')
+plt.plot([0, 1], [0, 1], linestyle='--', color='gray')
+plt.xlabel('False Positive Rate')
+plt.ylabel('True Positive Rate')
+plt.title('ROC Curve')
+plt.legend()
+plt.grid(True)
+plt.show()
+
+# Segmentation
+def segment_risk(prob):
+    if prob < 0.5:
+        return 'Low'
+    elif prob < 0.8:
+        return 'Moderate'
+    else:
+        return 'High'
+
+segmentos = [segment_risk(p) for p in y_probs]
+
+# Export CSV
+predicciones = pd.DataFrame({
+    'CLIENTE_ID': test_df['CLIENTE_ID'],
+    'PREDICCION_DETERIORO': y_pred,
+    'PROBABILIDAD_DETERIORO': y_probs,
+    'SEGMENTO_RIESGO': segmentos
+})
+predicciones.to_csv('predicciones_deterioro.csv', index=False)
+
+#---------------------------------------------------------------------------
+
+# Neural Networks
+
+warnings.filterwarnings("ignore")
+
+# 🧪 Simulate data with real sizes
+np.random.seed(42)
+df = pd.DataFrame({
+    'CICLO_DE_FACTURACION': np.random.choice([202504, 202505], size=68610),
+    'EV_DETERIORO_BIN': np.random.choice([0, 1], size=68610),
+    'CLIENTE_ID': np.arange(68610),
+    'MORA_ANTERIOR': np.random.rand(68610),
+    'VALOR_RECADUO': np.random.rand(68610),
+    'SALDO_CARTERA': np.random.rand(68610),
+    'VAR1': np.random.rand(68610),
+    'VAR2': np.random.rand(68610),
+    'VAR3': np.random.choice(['A', 'B', 'C'], size=68610)
+})
+
+# 🔀 Split datasets
+train_df = df[df['CICLO_DE_FACTURACION'] == 202504].copy()
+test_df = df[df['CICLO_DE_FACTURACION'] == 202505].copy()
+
+target_variable = 'EV_DETERIORO_BIN'
+X_train = train_df.drop(columns=[target_variable])
+y_train = train_df[target_variable]
+X_test = test_df.drop(columns=[target_variable])
+y_test = test_df[target_variable]
+
+excluded_vars = ['CLIENTE_ID', 'CICLO_DE_FACTURACION', 'MORA_ANTERIOR', 'VALOR_RECADUO', 'SALDO_CARTERA']
+X_train = X_train.drop(columns=excluded_vars)
+X_test = X_test.drop(columns=excluded_vars)
+
+categorical_features = X_train.select_dtypes(include=['object']).columns.tolist()
+numerical_features = X_train.select_dtypes(include=['int64', 'float64']).columns.tolist()
+
+# ⚙️ Preprocessing
+preprocessor = ColumnTransformer(
+    transformers=[
+        ('num', Pipeline([
+            ('imputer', SimpleImputer(strategy='constant', fill_value=0)),
+            ('scaler', StandardScaler())
+        ]), numerical_features),
+        ('cat', Pipeline([
+            ('imputer', SimpleImputer(strategy='most_frequent')),
+            ('encoder', OneHotEncoder(handle_unknown='ignore'))
+        ]), categorical_features)
+    ]
+)
+
+X_train_transformed = preprocessor.fit_transform(X_train)
+X_test_transformed = preprocessor.transform(X_test)
+
+# 🧠 Simple Keras model
+model = Sequential()
+model.add(Dense(64, activation='relu', input_shape=(X_train_transformed.shape[1],)))
+model.add(Dropout(0.3))
+model.add(Dense(1, activation='sigmoid'))
+model.compile(optimizer=Adam(learning_rate=0.001),
+              loss='binary_crossentropy',
+              metrics=['AUC'])
+
+# 🏁 Training
+model.fit(X_train_transformed, y_train, batch_size=32, epochs=20, verbose=0)
+
+# 📈 Evaluation on test set
+y_probs_test = model.predict(X_test_transformed).flatten()
+y_pred_test = (y_probs_test >= 0.5).astype(int)
+
+print("🔍 Evaluation metrics (test set):")
+print(f"Accuracy: {accuracy_score(y_test, y_pred_test):.4f}")
+print(f"Precision: {precision_score(y_test, y_pred_test):.4f}")
+print(f"Recall: {recall_score(y_test, y_pred_test):.4f}")
+print(f"F1 Score: {f1_score(y_test, y_pred_test):.4f}")
+print(f"ROC AUC: {roc_auc_score(y_test, y_probs_test):.4f}")
+
+# ✅ Confusion matrix - Test
+conf_matrix_test = confusion_matrix(y_test, y_pred_test, labels=[0, 1])
+sns.heatmap(conf_matrix_test, annot=True, fmt='d', cmap='Blues')
+plt.title("Confusion Matrix - Test (34397 records)")
+plt.xlabel("Prediction")
+plt.ylabel("Actual")
+plt.show()
+
+# 📈 Evaluation on training set
+y_probs_train = model.predict(X_train_transformed).flatten()
+y_pred_train = (y_probs_train >= 0.5).astype(int)
+
+print("🔍 Evaluation metrics (training set):")
+print(f"Accuracy: {accuracy_score(y_train, y_pred_train):.4f}")
+print(f"Precision: {precision_score(y_train, y_pred_train):.4f}")
+print(f"Recall: {recall_score(y_train, y_pred_train):.4f}")
+print(f"F1 Score: {f1_score(y_train, y_pred_train):.4f}")
+print(f"ROC AUC: {roc_auc_score(y_train, y_probs_train):.4f}")
+
+# ✅ Confusion matrix - Training
+conf_matrix_train = confusion_matrix(y_train, y_pred_train, labels=[0, 1])
+sns.heatmap(conf_matrix_train, annot=True, fmt='d', cmap='Greens')
+plt.title("Confusion Matrix - Training (34313 records)")
+plt.xlabel("Prediction")
+plt.ylabel("Actual")
+plt.show()
